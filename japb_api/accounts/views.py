@@ -18,6 +18,6 @@ class AccountViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return (
             Account.objects.filter(user=self.request.user)
-            .annotate(transaction_count=Count("transaction_set"))
+            .annotate(transaction_count=Count("transaction"))
             .order_by("-transaction_count", "name")
         )

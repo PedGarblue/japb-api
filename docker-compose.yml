@@ -1,6 +1,29 @@
+# Postgres/redis keep fixed IPs and are listed in /etc/hosts on app containers.
+# Docker's embedded DNS fails for service names when Proton VPN owns host DNS
+# ("Temporary failure in name resolution"). Web/celery use dynamic IPs so
+# `docker compose run web ...` does not collide with a pinned address.
+x-infra-hosts: &infra-hosts
+  - "postgres:172.30.0.10"
+  - "redis:172.30.0.11"
+  - "host.docker.internal:host-gateway"
+
 services:
   postgres:
     image: postgres:11.6
+    networks:
+      default:
+        ipv4_address: 172.30.0.10
+    # pg_isready talks to the local socket, so this container can be "healthy"
+    # while TCP logins from web still fail. Django's default URL has an empty
+    # password; this hba file accepts that from other containers. The port is
+    # not published on the host.
+    command: ["postgres", "-c", "hba_file=/pg_hba.conf"]
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - ./docker/postgres/pg_hba.conf:/pg_hba.conf:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U postgres']
       interval: 2s
@@ -11,6 +34,9 @@ services:
   redis:
     image: redis:7.0
     restart: always
+    networks:
+      default:
+        ipv4_address: 172.30.0.11
 
   web:
     env_file: web.env
@@ -27,6 +53,7 @@ services:
       - ./:/code
     ports:
       - "8000:8000"
+    extra_hosts: *infra-hosts
     depends_on:
       postgres:
         condition: service_healthy
@@ -36,15 +63,17 @@ services:
   # Prefork pool defaults to one process per CPU; each fork loads Django + deps
   # and can look like a "leak" as RSS grows until stable. Solo uses one process
   # (fine for local dev). Use: docker stats  — to see which container uses RAM.
+  # Wait via host-published :8000; resolving hostname "web" needs Docker DNS.
   celery:
     build: ./
     command: >
-      bash -c "./wait-for-web.sh http://web:8000 &&
+      bash -c "./wait-for-web.sh http://host.docker.internal:8000 &&
                celery -A japb_api worker --loglevel=info --pool=solo --concurrency=1"
     env_file: web.env
     volumes:
       - ./:/code
     working_dir: /code
+    extra_hosts: *infra-hosts
     depends_on:
       - redis
       - web
@@ -52,13 +81,22 @@ services:
   celery-beat:
     build: ./
     command: >
-      bash -c "./wait-for-web.sh http://web:8000 &&
+      bash -c "./wait-for-web.sh http://host.docker.internal:8000 &&
                celery -A japb_api beat --loglevel=info"
     env_file: web.env
     volumes:
       - ./:/code
     working_dir: /code
+    extra_hosts: *infra-hosts
     depends_on:
       - celery
       - redis
       - web
+
+networks:
+  default:
+    ipam:
+      config:
+        # Separate from Docker's default 172.17/172.18 bridges so recreate
+        # after the network change does not leave half-attached containers.
+        - subnet: 172.30.0.0/16
