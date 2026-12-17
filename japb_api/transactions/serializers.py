@@ -161,9 +161,28 @@ class TransactionSerializer(serializers.ModelSerializer):
 
         return transaction
 
+    def _apply_exchange_identity(self, instance, rep):
+        """Mark exchange legs so list clients can render them without /exchanges/."""
+        exchange = getattr(instance, "currencyexchange", None)
+        if exchange is not None:
+            rep["type"] = "exchange"
+            rep["related_transaction"] = exchange.related_transaction_id
+            rep["exchange_type"] = exchange.type
+            return
+
+        commission = getattr(instance, "exchangecomission", None)
+        if commission is not None:
+            rep["type"] = "exchange_commission"
+            rep["exchange_from"] = commission.exchange_from_id
+            rep["exchange_to"] = commission.exchange_to_id
+            rep["exchange_type"] = commission.type
+            return
+
+        rep["type"] = "transaction"
+
     def to_representation(self, instance):
         rep = super().to_representation(instance)
-        rep["type"] = "transaction"
+        self._apply_exchange_identity(instance, rep)
         amount = rep.get("amount") / (10**instance.account.decimal_places)
         rep["amount"] = f"{amount:.{instance.account.decimal_places}f}"
         if instance.to_main_currency_amount:

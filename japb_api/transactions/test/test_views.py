@@ -678,6 +678,83 @@ class TestCurrencyTransaction(APITestCase):
         )
         self.assertEqual(response.json()["results"][1]["description"], "transaction 1")
 
+    def test_list_identifies_exchange_transactions(self):
+        to_currency = Currency.objects.create(name="USD", symbol="$")
+        to_account = Account.objects.create(name="Mercantil", currency=to_currency)
+        payload = {
+            "from_amount": "50.50",
+            "to_amount": "1250",
+            "description": "Exchange VES to USD",
+            "from_account": self.account.id,
+            "to_account": to_account.id,
+            "date": datetime.now(tz=timezone.utc),
+        }
+        create = self.client.post(reverse("exchanges-list"), payload, format="json")
+        self.assertEqual(create.status_code, status.HTTP_201_CREATED)
+        created = create.json()
+        from_id = created[0]["id"]
+        to_id = created[1]["id"]
+
+        response = self.client.get(reverse("transactions-list"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        by_id = {
+            row["id"]: row
+            for row in response.json()["results"]
+            if row["type"] != "group"
+        }
+
+        plain = next(row for row in by_id.values() if row["description"] == "Purchase")
+        self.assertEqual(plain["type"], "transaction")
+        self.assertNotIn("related_transaction", plain)
+        self.assertNotIn("exchange_type", plain)
+        self.assertNotIn("exchange_from", plain)
+        self.assertNotIn("exchange_to", plain)
+
+        from_row = by_id[from_id]
+        to_row = by_id[to_id]
+        self.assertEqual(from_row["type"], "exchange")
+        self.assertEqual(from_row["exchange_type"], "from_different_currency")
+        self.assertEqual(from_row["related_transaction"], to_id)
+        self.assertEqual(to_row["type"], "exchange")
+        self.assertEqual(to_row["exchange_type"], "to_different_currency")
+        self.assertEqual(to_row["related_transaction"], from_id)
+
+    def test_list_identifies_exchange_commission(self):
+        to_account = Account.objects.create(name="Mercantil", currency=self.currency)
+        payload = {
+            "from_amount": "1250",
+            "to_amount": "1200",
+            "from_account": self.account.id,
+            "to_account": to_account.id,
+            "date": datetime.now(tz=timezone.utc),
+        }
+        create = self.client.post(reverse("exchanges-list"), payload, format="json")
+        self.assertEqual(create.status_code, status.HTTP_201_CREATED)
+        created = create.json()
+        from_id = created[0]["id"]
+        to_id = created[1]["id"]
+        commission_id = created[2]["id"]
+
+        response = self.client.get(reverse("transactions-list"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        by_id = {
+            row["id"]: row
+            for row in response.json()["results"]
+            if row["type"] != "group"
+        }
+
+        commission = by_id[commission_id]
+        self.assertEqual(commission["type"], "exchange_commission")
+        self.assertEqual(commission["exchange_type"], "comission")
+        self.assertEqual(commission["exchange_from"], from_id)
+        self.assertEqual(commission["exchange_to"], to_id)
+        self.assertNotIn("related_transaction", commission)
+
+        from_row = by_id[from_id]
+        self.assertEqual(from_row["type"], "exchange")
+        self.assertEqual(from_row["exchange_type"], "from_same_currency")
+        self.assertEqual(from_row["related_transaction"], to_id)
+
     # CURRENCY EXCHANGES
 
     # to create a Currency exchange the endpoint should create 2 related transactions

@@ -192,7 +192,13 @@ class TransactionViewSet(viewsets.ModelViewSet):
     )
 
     def get_queryset(self):
-        return Transaction.objects.filter(user=self.request.user)
+        return Transaction.objects.filter(user=self.request.user).select_related(
+            "currencyexchange",
+            "exchangecomission",
+            "account",
+            "receivable",
+            "receivable__contact",
+        )
 
     def _create_group_from_existing_ids(self, request, data, raw_ids):
         """Bind existing transactions into a new display group."""
